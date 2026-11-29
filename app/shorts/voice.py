@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import json
 import math
+import re
 import subprocess
 import wave
 from pathlib import Path
@@ -63,15 +65,61 @@ def decode(data: bytes) -> np.ndarray:
     return np.frombuffer(proc.stdout, np.int16).astype(np.float32) / 32768
 
 
+VOICES_API = "https://api.elevenlabs.io/v1/voices"
+_ID_RE = re.compile(r"^[A-Za-z0-9]{18,24}$")
+
+
+def pick_voice(wanted: str, voices: list[dict]) -> str | None:
+    """Идентификатор голоса по названию. Название можно писать неточно: «leonid fomichev», «Allesia K»."""
+
+    def norm_name(name: str) -> str:
+        return " ".join(re.sub(r"[^a-zа-я0-9 ]", " ", name.lower()).split())
+
+    want = norm_name(wanted)
+    best, best_score = None, 0.0
+    for v in voices:
+        full = norm_name(v.get("name", ""))
+        short = norm_name(v.get("name", "").split(" - ")[0])  # «Имя - описание голоса»
+        score = max(difflib.SequenceMatcher(a=want, b=x).ratio() for x in (full, short, full[: len(want)]) if x or want)
+        if score > best_score:
+            best, best_score = v.get("voice_id"), score
+    return best if best_score >= 0.72 else None
+
+
 class ElevenLabs:
     def __init__(self, api_key: str, voices: dict[str, str], model: str = "eleven_multilingual_v2") -> None:
         self.key, self.voices, self.model = api_key, voices, model
+        self._ids: dict[str, str] = {}
+
+    async def voice_id(self, who: str) -> str:
+        """В настройках голос задан идентификатором или названием; название ищем в голосах аккаунта."""
+        wanted = self.voices[who].strip()
+        if _ID_RE.match(wanted):
+            return wanted
+        if who not in self._ids:
+            import aiohttp
+
+            async with (
+                aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as http,
+                http.get(VOICES_API, headers={"xi-api-key": self.key}) as resp,
+            ):
+                if resp.status != 200:
+                    raise VoiceError(f"не удалось получить список голосов ({resp.status}): {(await resp.text())[:200]}")
+                listed = (await resp.json()).get("voices", [])
+            found = pick_voice(wanted, listed)
+            if not found:
+                names = ", ".join(sorted(v.get("name", "") for v in listed)[:25])
+                raise VoiceError(
+                    f"голос «{wanted}» не найден среди голосов аккаунта. Добавь его в «Мои голоса» или укажи идентификатор. Есть: {names}"
+                )
+            self._ids[who] = found
+        return self._ids[who]
 
     async def say(self, text: str, who: str) -> tuple[np.ndarray, list[tuple[str, float, float]]]:
         import aiohttp
 
         body = {"text": text, "model_id": self.model, "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}}
-        url = API.format(voice=self.voices[who])
+        url = API.format(voice=await self.voice_id(who))
         async with (
             aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as http,
             http.post(

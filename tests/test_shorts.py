@@ -234,3 +234,15 @@ async def test_short_needs_voice_settings_and_published_post(tg, settings):
     assert ShortAction(action="new", id=draft.id).pack() == tg.buttons(card)["🎬 Шортс"]
     tg.user_message(ADMIN, "/short 99")
     await tg.wait_for(lambda: any("Такого поста нет" in m.get("text", "") for m in tg.sent("sendMessage", ADMIN)))
+
+
+def test_voice_is_found_by_a_loosely_typed_name():
+    listed = [
+        {"voice_id": "idLeonid0000000000001", "name": "Leonid Fomichev"},
+        {"voice_id": "idAlesia0000000000002", "name": "Alesia K - Interactive Kids Teacher"},
+        {"voice_id": "idRachel000000000003", "name": "Rachel"},
+    ]
+    assert voice.pick_voice("leonid Fomichev", listed) == "idLeonid0000000000001"
+    assert voice.pick_voice("Allesia K - interracrive Kids teacher", listed) == "idAlesia0000000000002"
+    assert voice.pick_voice("Allesia K", listed) == "idAlesia0000000000002"
+    assert voice.pick_voice("Борис", listed) is None  # непохожее имя не подменяем чужим голосом
