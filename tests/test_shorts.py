@@ -168,6 +168,12 @@ async def test_voice_build_and_frames(tmp_path):
         assert im.size == (video.W, video.H) and np.asarray(im).std() > 10  # кадр не пустой
 
 
+def test_banner_draws_at_every_moment_of_its_animation():
+    beat = video.Beat("girl", "ask", "closeup", "Текст", 0.0, 2.0, [], banner="Temperature = 0", stamp=True)
+    for age in (0.0, 0.1, 0.1000001, 0.2, 0.35, 3.0):  # в первый миг появления плашка нулевого размера
+        video.draw_banner(Image.new("RGBA", (video.W, video.H)), beat, age)
+
+
 def test_key_out_makes_background_transparent():
     im = Image.new("RGB", (60, 60), (252, 5, 250))
     ImageDraw.Draw(im).rectangle((20, 20, 40, 40), fill=(30, 40, 110))

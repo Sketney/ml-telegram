@@ -21,6 +21,7 @@ FALLBACK_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 @cache
 def font(weight: str, size: int) -> ImageFont.FreeTypeFont:
+    size = max(int(size), 1)  # анимация появления начинается с нулевого размера
     for folder in FONT_DIRS:
         for ext in ("otf", "ttf"):
             path = folder / f"Inter-{weight}.{ext}"

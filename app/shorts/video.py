@@ -384,55 +384,35 @@ def render(job_path: Path, frames: list[int] | None = None) -> Path:
             )
         return job_path.parent
     out = Path(raw["out"])
+    silent = out.with_name("video_only.mp4")
+    # Сначала только картинка, потом отдельный быстрый проход со звуком: если подать оба входа сразу,
+    # ffmpeg копит несжатые кадры в памяти, пока ждёт звук, и на маленьком сервере это гигабайты.
     ff = subprocess.Popen(
-        [
-            "ffmpeg",
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            f"{W}x{H}",
-            "-r",
-            str(FPS),
-            "-i",
-            "-",
-            "-i",
-            raw["audio"],
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-            "-ar",
-            "44100",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            str(out),
-        ],
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+         "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "2", str(silent)],
         stdin=subprocess.PIPE,
-    )
+    )  # fmt: skip
     try:
         for k in range(n):
             ff.stdin.write(render_frame(k, job, actors).convert("RGB").tobytes())
             if k % 150 == 0:
                 print(f"кадр {k}/{n}", flush=True)
         ff.stdin.close()
-    finally:
-        code = ff.wait()
-    if code != 0 or not out.exists():
+    except BaseException:
+        ff.kill()  # иначе ffmpeg ждёт кадры, а мы ждём его: сборка зависла бы навсегда, скрыв причину
+        ff.wait()
+        raise
+    code = ff.wait()
+    if code != 0 or not silent.exists():
         raise RuntimeError(f"ffmpeg завершился с кодом {code}")
+    mux = subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(silent), "-i", raw["audio"], "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
+         "-ar", "44100", "-shortest", "-movflags", "+faststart", str(out)],
+        capture_output=True, check=False,
+    )  # fmt: skip
+    silent.unlink(missing_ok=True)
+    if mux.returncode != 0 or not out.exists():
+        raise RuntimeError(f"не удалось добавить звук: {mux.stderr.decode(errors='replace')[:300]}")
     return out
 
 
