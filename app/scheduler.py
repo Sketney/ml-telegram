@@ -33,6 +33,7 @@ class Slot:
     hour: int
     minute: int
     rubrics: tuple[str, ...]  # публикуется самый давно одобренный черновик любой из этих рубрик
+    quiet: bool = False  # пустой слот пропускается молча: для рубрик, где материал бывает не каждый раз
 
 
 @dataclass(frozen=True)
@@ -76,7 +77,7 @@ def load_schedule(path: str | Path) -> Schedule:
         for key in rubrics:
             get_rubric(key)  # KeyError с понятным текстом, если рубрики нет
         h, m = _hm(item.get("time"), f"слот {i}")
-        slots.append(Slot(day=day, hour=h, minute=m, rubrics=tuple(rubrics)))
+        slots.append(Slot(day=day, hour=h, minute=m, rubrics=tuple(rubrics), quiet=bool(item.get("quiet"))))
     sh, sm = _hm(raw.get("stats_at", "09:00"), "stats_at")
     return Schedule(
         prepare_hour=ph,
@@ -119,14 +120,17 @@ async def prepare_job(bot: Bot, settings: Settings, llm: LLM, schedule: Schedule
                 await _notify(bot, settings, f"«{title}»: не получилось подготовить черновик: {e}")
 
 
-async def publish_slot_job(bot: Bot, settings: Settings, rubrics: str | tuple[str, ...]) -> None:
-    """Публикует самый давно одобренный черновик из рубрик слота."""
+async def publish_slot_job(bot: Bot, settings: Settings, rubrics: str | tuple[str, ...], quiet: bool = False) -> None:
+    """Публикует самый давно одобренный черновик из рубрик слота. quiet — о пустом слоте автору не пишем."""
     keys = (rubrics,) if isinstance(rubrics, str) else tuple(rubrics)
     title = " / ".join(get_rubric(k).title for k in keys)
     async with db.session() as s:
         draft = await moderation.next_approved(s, keys)
         if draft is None:
-            await _notify(bot, settings, f"Слот «{title}» пропущен: нет одобренного черновика. /queue — что в работе.")
+            if not quiet:
+                await _notify(
+                    bot, settings, f"Слот «{title}» пропущен: нет одобренного черновика. /queue — что в работе."
+                )
             return
         try:
             await moderation.publish(s, bot, settings, draft)
@@ -192,7 +196,7 @@ def build_scheduler(
         scheduler.add_job(
             publish_slot_job,
             CronTrigger(day_of_week=slot.day, hour=slot.hour, minute=slot.minute, timezone=tz),
-            args=(bot, settings, slot.rubrics),
+            args=(bot, settings, slot.rubrics, slot.quiet),
             id=f"publish-{i}-{slot.day}-{'+'.join(slot.rubrics)}",
             **common,
         )

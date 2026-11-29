@@ -224,3 +224,11 @@ async def test_prepare_job_reports_empty_backlog(tg, settings, llm):
         await s.commit()
     await prepare_job(tg.bot, settings, llm, Schedule(18, 0, 1, (Slot("fri", 10, 0, ("history",)),)))
     assert "закончились темы" in tg.sent("sendMessage", ADMIN)[-1]["text"]
+
+
+async def test_quiet_slot_skips_silently(tg, settings):
+    before = len(tg.sent("sendMessage", ADMIN))
+    await publish_slot_job(tg.bot, settings, ("quiz",), quiet=True)
+    assert len(tg.sent("sendMessage", ADMIN)) == before  # вечер без релиза — не повод писать автору
+    await publish_slot_job(tg.bot, settings, ("quiz",))
+    assert "пропущен" in tg.sent("sendMessage", ADMIN)[-1]["text"]
