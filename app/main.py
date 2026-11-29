@@ -12,6 +12,7 @@ from aiogram.types import BotCommand
 
 from app import covers, db, generator, moderation
 from app.bot.handlers import build_router
+from app.bot.shorts import build_shorts_router
 from app.config import Settings, get_settings
 from app.llm import LLM, make_llm
 from app.scheduler import build_scheduler, load_schedule
@@ -47,6 +48,7 @@ def make_dispatcher(settings: Settings, llm: LLM, sources_cfg: SourcesConfig | N
     dp["settings"] = settings
     dp["llm"] = llm
     dp["sources_cfg"] = sources_cfg or load_sources_config(settings.sources_file)
+    dp.include_router(build_shorts_router(settings.admin_id))
     dp.include_router(build_router(settings.admin_id))
     return dp
 

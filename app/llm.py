@@ -69,6 +69,61 @@ class FakeLLM:
     async def complete(self, system: str, user: str, *, cheap: bool = False) -> str:
         self.calls.append((system, user))
         topic = _extract_topic(user)
+        if '"beats"' in system:  # сценарий шортса
+            return json.dumps(
+                {
+                    "title": "Заглушка ролика",
+                    "caption": "Подпись-заглушка.",
+                    "hashtags": ["#ml"],
+                    "beats": [
+                        {
+                            "who": "girl",
+                            "shot": "closeup",
+                            "pose": "ask",
+                            "text": "А это правда так работает?",
+                            "banner": "Тема",
+                        },
+                        {
+                            "who": "robot",
+                            "shot": "duo",
+                            "pose": "explain",
+                            "text": "Смотри, тут всё просто и по шагам.",
+                            "scenes": [
+                                {"type": "chapter", "at": 0, "params": {"n": 1, "title": "Суть"}},
+                                {"type": "steps", "at": "просто", "params": {"items": ["Первый шаг", "Второй шаг"]}},
+                            ],
+                        },
+                        {"who": "girl", "shot": "duo", "pose": "think", "text": "То есть сначала одно, потом другое?"},
+                        {
+                            "who": "robot",
+                            "shot": "board",
+                            "pose": "neutral",
+                            "text": "Да, и вот как меняются числа.",
+                            "scenes": [
+                                {
+                                    "type": "bars",
+                                    "at": 0,
+                                    "params": {"labels": ["а", "б"], "values": [70, 30], "unit": "%"},
+                                }
+                            ],
+                        },
+                        {
+                            "who": "girl",
+                            "shot": "closeup",
+                            "pose": "gotit",
+                            "text": "Поняла, значит всё дело в порядке!",
+                        },
+                        {
+                            "who": "robot",
+                            "shot": "closeup",
+                            "pose": "happy",
+                            "text": "Именно так. Разбор — в канале.",
+                            "banner": "@канал",
+                        },
+                    ],
+                },
+                ensure_ascii=False,
+            )
         if '"items": [{"id"' in system:  # запрос на оценку кандидатов из источников
             rows = json.loads(user[user.index("Материалы:\n") + len("Материалы:\n") :])
             return json.dumps(

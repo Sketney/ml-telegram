@@ -1,0 +1,36 @@
+# Шортсы: короткие вертикальные ролики-диалоги по вышедшим постам.
+# Картинки поз лежат в BRAND_DIR/shorts (в репозиторий не попадают). Имя файла — «персонаж_поза.png».
+
+# Под постами каких рубрик бот предлагает сделать ролик
+rubrics: [concept, interview, fact, history, quiz, cheatsheet, course]
+
+# Последняя реплика ролика и плашка на финальном кадре
+cta: "Разбор — в канале Easy ML."
+cta_banner: "@Easy_ML"
+
+characters:
+  robot:
+    title: Робот
+    role: объясняет тему, говорит большую часть содержания
+    side: left
+    lamp: true          # лампа в голове мигает в такт голосу
+    listen: neutral     # поза, когда слушает
+    poses:
+      neutral: {file: robot_neutral.png, hint: спокойно говорит или слушает}
+      calm: {file: robot_calm.png, hint: слушает, руки сложены}
+      explain: {file: robot_explain.png, hint: объясняет, палец вверх}
+      smirk: {file: robot_smirk.png, hint: хитрая ухмылка «а вот тут подвох»}
+      surprised: {file: robot_surprised.png, hint: удивлён}
+      happy: {file: robot_happy.png, hint: доволен, большой палец вверх}
+  girl:
+    title: Девушка
+    role: начинающий инженер, задаёт вопросы зрителя и иногда понимает слово слишком буквально
+    side: right
+    mirror: true        # на исходных картинках смотрит вправо, в кадре должна смотреть на робота
+    listen: listen
+    poses:
+      listen: {file: girl_listen.png, hint: слушает}
+      ask: {file: girl_ask.png, hint: спрашивает, рука в сторону}
+      think: {file: girl_think.png, hint: задумалась, рука у подбородка}
+      surprised: {file: girl_surprised.png, hint: удивлена}
+      gotit: {file: girl_gotit.png, hint: «поняла!», палец вверх}

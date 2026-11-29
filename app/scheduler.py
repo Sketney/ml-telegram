@@ -134,9 +134,16 @@ async def publish_slot_job(bot: Bot, settings: Settings, rubrics: str | tuple[st
             log.exception("публикация черновика %s не удалась", draft.id)
             await _notify(bot, settings, f"Не получилось опубликовать черновик #{draft.id} («{title}»): {e}")
             return
-    await _notify(
-        bot, settings, f"Опубликован черновик #{draft.id} («{get_rubric(draft.rubric).title}») по расписанию."
-    )
+    from app.bot.cards import draft_keyboard  # под вышедшим постом — кнопка «Шортс», если рубрика подходит
+
+    try:
+        await bot.send_message(
+            settings.admin_id,
+            f"Опубликован черновик #{draft.id} («{get_rubric(draft.rubric).title}») по расписанию.",
+            reply_markup=draft_keyboard(draft),
+        )
+    except Exception:
+        log.exception("не удалось сообщить автору о публикации")
 
 
 async def stats_job(settings: Settings) -> None:

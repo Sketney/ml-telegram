@@ -82,7 +82,8 @@ async def test_quiz_publish_now(tg):
     assert poll["is_anonymous"] == "true" and poll["explanation"]
     await tg.wait_for(lambda: tg.sent("editMessageText"))
     assert (await only_draft()).status == DraftStatus.PUBLISHED.value
-    assert "reply_markup" not in tg.messages[card["message_id"]]  # кнопок под опубликованным нет
+    # под опубликованным остаётся одна кнопка: сделать ролик
+    assert list(tg.buttons(tg.messages[card["message_id"]])) == ["🎬 Шортс"]
 
     # повторное нажатие по устаревшей карточке не публикует второй раз
     tg.press(ADMIN, card, tg.buttons(card)["✅ Сейчас"])

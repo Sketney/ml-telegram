@@ -93,6 +93,29 @@ class SourceItem(Base):
     topic_id: Mapped[int | None] = mapped_column(ForeignKey("topics.id"), nullable=True, index=True)
 
 
+class ShortStatus(str, enum.Enum):
+    SCRIPT = "script"  # сценарий написан, ждёт решения автора
+    RENDERING = "rendering"  # озвучивается и собирается
+    READY = "ready"  # ролик отправлен автору
+    FAILED = "failed"  # сборка не удалась
+    REJECTED = "rejected"
+
+
+class Short(Base):
+    """Шортс по вышедшему посту: сценарий и состояние сборки."""
+
+    __tablename__ = "shorts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    draft_id: Mapped[int] = mapped_column(ForeignKey("drafts.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default=ShortStatus.SCRIPT.value, index=True)
+    script: Mapped[dict] = mapped_column(JSON)
+    issues: Mapped[list] = mapped_column(JSON, default=list)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    video_file_id: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class DraftImage(Base):
     """Картинка черновика (шпаргалка). Хранится в базе, чтобы переживать пересборку контейнера."""
 

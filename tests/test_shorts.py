@@ -1,0 +1,230 @@
+"""Шортсы: проверка сценария, время слов, сборка дорожки и кадров, путь в боте."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+
+from app import db
+from app.bot.shorts import ShortAction
+from app.models import Draft, Short, ShortStatus
+from app.shorts import script as scripts
+from app.shorts import service, video, voice
+from tests.conftest import ADMIN
+from tests.test_bot_flow import gen
+
+RAW = {
+    "title": "Тест",
+    "caption": "Подпись",
+    "hashtags": ["ml", "#llm"],
+    "beats": [
+        {
+            "who": "girl",
+            "shot": "closeup",
+            "pose": "ask",
+            "text": "Temperature ноль — и ответ всегда одинаковый, да?",
+            "banner": "Temperature = 0",
+            "scenes": [{"type": "title", "params": {"text": "на крупном плане сцен нет"}}],
+        },
+        {
+            "who": "robot",
+            "shot": "duo",
+            "pose": "nope",
+            "other": "listen",
+            "text": "Почти. Сначала модель ставит каждому слову оценку.",
+            "say": "Почти. Сначала модэль ставит каждому слову оценку.",
+            "scenes": [
+                {"type": "chapter", "at": 0, "params": {"n": 1, "title": "Что это"}},
+                {
+                    "type": "options",
+                    "at": "модель",
+                    "params": {"items": [{"label": "кот", "value": 2}, {"label": "пёс", "value": 1}], "mark": 0},
+                },
+                {
+                    "type": "bars",
+                    "at": "слона",
+                    "params": {
+                        "labels": ["а", "б"],
+                        "values": ["87%", "12,5"],
+                        "to": {"values": [51, 31], "at": "оценку"},
+                    },
+                },
+                {"type": "bars", "params": {"labels": ["а"], "values": [1]}},
+            ],
+        },
+        {"who": "ghost", "text": "меня нет"},
+        {"who": "girl", "shot": "duo", "pose": "think", "text": "И что это меняет?"},
+        {
+            "who": "robot",
+            "shot": "board",
+            "pose": "explain",
+            "text": "Маленькое число отдаёт всё лидеру.",
+            "say": "слов меньше",
+            "scenes": [
+                {
+                    "type": "checklist",
+                    "params": {"rows": [{"ok": True, "text": "раз"}, {"ok": False, "text": "два", "sub": "нет"}]},
+                }
+            ],
+        },
+        {"who": "girl", "shot": "closeup", "pose": "gotit", "text": "Поняла!"},
+        {
+            "who": "robot",
+            "shot": "closeup",
+            "pose": "happy",
+            "text": "Разбор — в канале.",
+            "banner": "@канал",
+            "stamp": True,
+        },
+    ],
+}
+
+
+def test_normalize_keeps_what_can_be_drawn():
+    cfg = scripts.load_config()
+    sc, issues = scripts.normalize(RAW, cfg)
+    assert not scripts.has_errors(issues)
+    assert [b["who"] for b in sc["beats"]] == [
+        "girl",
+        "robot",
+        "girl",
+        "robot",
+        "girl",
+        "robot",
+    ]  # неизвестный персонаж выпал
+    assert sc["beats"][0]["scenes"] == []  # сцены на крупном плане не нужны
+    robot = sc["beats"][1]
+    assert robot["pose"] == cfg["characters"]["robot"]["listen"]  # неизвестная поза заменена
+    assert [s["type"] for s in robot["scenes"]] == ["chapter", "options", "bars"]  # третья сцена сверх лимита отброшена
+    assert robot["scenes"][1]["at"] == "модель" and robot["scenes"][2]["at"] == 0  # слова «слона» в реплике нет
+    bars = robot["scenes"][2]["params"]
+    assert bars["values"] == [87.0, 12.5] and bars["decimals"] == 1 and bars["to"]["values"] == [51.0, 31.0]
+    assert robot["say"] and sc["beats"][3]["say"] == ""  # say с другим числом слов сбил бы субтитры
+    assert sc["hashtags"] == ["#ml", "#llm"]
+    assert any("пропущена" in i["text"] for i in issues)
+    text = scripts.to_text(sc, cfg)
+    assert "глава 1 «Что это»" in text and "плашка «Temperature = 0»" in text
+
+
+def test_script_without_scenes_cannot_be_rendered():
+    cfg = scripts.load_config()
+    beats = [{"who": "girl" if i % 2 else "robot", "shot": "duo", "text": f"Реплика номер {i}."} for i in range(7)]
+    _, issues = scripts.normalize({"beats": beats}, cfg)
+    assert scripts.has_errors(issues)
+    _, issues = scripts.normalize({"beats": beats[:3]}, cfg)
+    assert any("нужно хотя бы 6" in i["text"] for i in issues)
+
+
+def test_word_times_from_alignment_and_respelled_text():
+    text = "Топ пи  режет хвост."
+    starts = [i * 0.1 for i in range(len(text))]
+    said = voice.words_from_alignment(list(text), starts, [s + 0.1 for s in starts])
+    assert [w for w, _, _ in said] == ["Топ", "пи", "режет", "хвост."] and said[2][1] == pytest.approx(0.8)
+    words = voice.match_words(["Top", "p", "режет", "хвост."], said, 2.0)  # субтитр написан иначе, чем произнесено
+    assert [w for w, _, _ in words] == ["Top", "p", "режет", "хвост."]
+    assert words[0][1] == 0.0 and words[-1][2] == 2.0 and words[2][1] == pytest.approx(0.8)
+    assert [w[1] for w in words] == sorted(w[1] for w in words)
+    dash = voice.match_words(["Большое", "—", "шансы"], [("Большое", 0.0, 0.5), ("шансы", 0.7, 1.2)], 1.2)
+    assert dash[1][0] == "—" and dash[1][1] == dash[1][2] == 0.5
+
+
+def make_sprites(folder: Path, cfg: dict) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for who in cfg["characters"].values():
+        for name in who["poses"].values():
+            im = Image.new("RGB", (200, 300), (252, 5, 250))
+            ImageDraw.Draw(im).ellipse((40, 30, 160, 280), fill=(240, 200, 120), outline=(0, 0, 0), width=6)
+            im.save(folder / name)
+
+
+@pytest.mark.asyncio
+async def test_voice_build_and_frames(tmp_path):
+    cfg = scripts.load_config()
+    sc, _ = scripts.normalize(RAW, cfg)
+    make_sprites(tmp_path / "poses", cfg)
+    job_path = await voice.build(
+        sc, voice.FakeTTS(), tmp_path / "work", cfg["characters"], tmp_path / "poses", "@канал · девиз"
+    )
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    assert (tmp_path / "work" / "audio.wav").stat().st_size > 100_000
+    starts = [b["start"] for b in job["beats"]]
+    assert starts == sorted(starts) and job["total"] > starts[-1]
+    assert [s["at"] for s in job["scenes"]] == sorted(s["at"] for s in job["scenes"])
+    assert all(s["end"] > s["at"] for s in job["scenes"])
+    options = next(s for s in job["scenes"] if s["type"] == "options")
+    word = next(w for w in job["beats"][1]["words"] if w[0] == "модель")
+    assert options["at"] == word[1]  # сцена привязана к слову, а не к началу реплики
+    assert len(job["env"]) == round(job["total"] * video.FPS) or abs(len(job["env"]) - job["total"] * video.FPS) < 2
+    events = voice.sound_events(job["beats"], job["scenes"])
+    assert {"ding", "whoosh"} <= {name for _, name in events}
+    picked = [0, round(options["at"] * video.FPS) + 20, round(job["scenes"][-1]["at"] * video.FPS) + 30]
+    video.render(job_path, picked)
+    for k in picked:
+        im = Image.open(tmp_path / "work" / f"frame_{k:04d}.jpg")
+        assert im.size == (video.W, video.H) and np.asarray(im).std() > 10  # кадр не пустой
+
+
+def test_key_out_makes_background_transparent():
+    im = Image.new("RGB", (60, 60), (252, 5, 250))
+    ImageDraw.Draw(im).rectangle((20, 20, 40, 40), fill=(30, 40, 110))
+    out = video.key_out(im)
+    assert out.getpixel((2, 2))[3] == 0 and out.getpixel((30, 30)) == (30, 40, 110, 255)
+    plain = video.key_out(Image.new("RGB", (30, 30), (10, 20, 200)))  # не пурпурный фон не трогаем
+    assert plain.getpixel((2, 2))[3] == 255
+
+
+async def published(tg) -> dict:
+    card = await gen(tg, "concept")
+    tg.press(ADMIN, card, tg.buttons(card)["✅ Сейчас"])
+    await tg.wait_for(lambda: "🎬 Шортс" in tg.buttons(tg.last_card(ADMIN)))
+    return tg.last_card(ADMIN)
+
+
+@pytest.mark.asyncio
+async def test_short_flow_in_bot(tg, settings, monkeypatch, tmp_path):
+    made = {}
+
+    async def fake_produce(s, short):
+        made["script"] = short.script
+        path = tmp_path / "short.mp4"
+        path.write_bytes(b"\x00\x00\x00\x18ftypmp42-fake")
+        return path, 42.0
+
+    monkeypatch.setattr(service, "produce", fake_produce)
+    monkeypatch.setattr(voice, "make_tts", lambda s: voice.FakeTTS())
+    card = await published(tg)
+    tg.press(ADMIN, card, tg.buttons(card)["🎬 Шортс"])
+    await tg.wait_for(lambda: "Шортс #1" in tg.last_card(ADMIN).get("text", ""))
+    script_card = tg.last_card(ADMIN)
+    assert "глава 1 «Суть»" in script_card["text"] and "🎙 Озвучить и собрать" in tg.buttons(script_card)
+    tg.press(ADMIN, script_card, tg.buttons(script_card)["🎙 Озвучить и собрать"])
+    await tg.wait_for(lambda: bool(tg.sent("sendVideo", ADMIN)))
+    await tg.wait_for(lambda: any("Подпись для площадок" in m.get("text", "") for m in tg.sent("sendMessage", ADMIN)))
+    assert len(made["script"]["beats"]) == 6
+    async with db.session() as s:
+        short = await s.get(Short, 1)
+        assert short.status == ShortStatus.READY.value and short.video_file_id == "vid"
+
+
+@pytest.mark.asyncio
+async def test_short_needs_voice_settings_and_published_post(tg, settings):
+    card = await published(tg)
+    tg.press(ADMIN, card, tg.buttons(card)["🎬 Шортс"])
+    await tg.wait_for(lambda: "Шортс #1" in tg.last_card(ADMIN).get("text", ""))
+    script_card = tg.last_card(ADMIN)
+    assert "Озвучка не настроена" in script_card["text"]
+    tg.press(ADMIN, script_card, tg.buttons(script_card)["🎙 Озвучить и собрать"])
+    await tg.wait_for(
+        lambda: any(m == "answerCallbackQuery" and "не настроена" in p.get("text", "") for m, p in tg.calls)
+    )
+    assert not tg.sent("sendVideo", ADMIN)
+    async with db.session() as s:
+        assert (await s.get(Short, 1)).status == ShortStatus.SCRIPT.value
+        draft = await s.get(Draft, 1)
+    assert ShortAction(action="new", id=draft.id).pack() == tg.buttons(card)["🎬 Шортс"]
+    tg.user_message(ADMIN, "/short 99")
+    await tg.wait_for(lambda: any("Такого поста нет" in m.get("text", "") for m in tg.sent("sendMessage", ADMIN)))

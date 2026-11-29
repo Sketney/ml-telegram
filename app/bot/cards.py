@@ -13,6 +13,7 @@ from app import covers, moderation
 from app.models import Draft, DraftStatus, Topic
 from app.publisher import send_preview
 from app.rubrics import get_rubric
+from app.shorts import service as shorts_service
 from app.validator import find_placeholders
 
 
@@ -31,6 +32,10 @@ STATUS_LABELS = {
 
 
 def draft_keyboard(draft: Draft) -> InlineKeyboardMarkup | None:
+    if draft.status == DraftStatus.PUBLISHED.value and shorts_service.available(draft):
+        from app.bot.shorts import offer_button  # ролик по вышедшему посту
+
+        return InlineKeyboardMarkup(inline_keyboard=[[offer_button(draft)]])
     if draft.status in (DraftStatus.PUBLISHED.value, DraftStatus.REJECTED.value):
         return None
 

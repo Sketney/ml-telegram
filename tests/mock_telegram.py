@@ -183,6 +183,12 @@ class MockTelegram:
                 params["photo"] = params.pop(ref.removeprefix("attach://"))
             photo = [{"file_id": "ph", "file_unique_id": "ph", "width": 2160, "height": 2400}]
             return self._ok(self._store(params, photo=photo, caption=params.get("caption", "")))
+        if method == "sendVideo":
+            ref = params.get("video")
+            if isinstance(ref, str) and ref.startswith("attach://"):
+                params["video"] = params.pop(ref.removeprefix("attach://"))
+            video = {"file_id": "vid", "file_unique_id": "vid", "width": 1080, "height": 1920, "duration": 5}
+            return self._ok(self._store(params, video=video, caption=params.get("caption", "")))
         if method == "sendRichMessage":
             return self._ok(self._store(params, text=_rich_text(params["rich_message"])))
         if method == "sendPoll":

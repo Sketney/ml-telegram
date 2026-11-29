@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     # Папка с персонажем канала (mascot.png) для обложек и шпаргалок. Файла нет — картинки без персонажа.
     brand_dir: str = str(ROOT / "brand")
 
+    # Шортсы: ролики-диалоги по вышедшим постам. Озвучка — ElevenLabs: ключ и по голосу на персонажа.
+    # Без ключа или голосов бот пишет сценарий, но ролик не собирает. SHORTS_TTS=fake — тон вместо голоса (проверка).
+    elevenlabs_api_key: str = ""
+    shorts_voice_robot: str = ""
+    shorts_voice_girl: str = ""
+    shorts_tts_model: str = "eleven_multilingual_v2"
+    shorts_tts: str = "elevenlabs"
+    shorts_dir: str = str(ROOT / "media" / "shorts")
+
     schedule_file: str = str(DATA_DIR / "schedule.yaml")
     sources_file: str = str(DATA_DIR / "sources.yaml")
 
