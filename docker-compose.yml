@@ -44,8 +44,12 @@ services:
       - "443:443"
     environment:
       MEDIA_HOST: ${MEDIA_HOST:-localhost}
+    # Сайты из /etc/caddy-sites проксируются на сервисы хоста по адресу host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /etc/caddy-sites:/etc/caddy/sites:ro
       - media:/srv/media:ro
       - caddy_data:/data
       - caddy_config:/config
