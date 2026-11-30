@@ -246,3 +246,52 @@ def test_voice_is_found_by_a_loosely_typed_name():
     assert voice.pick_voice("Allesia K - interracrive Kids teacher", listed) == "idAlesia0000000000002"
     assert voice.pick_voice("Allesia K", listed) == "idAlesia0000000000002"
     assert voice.pick_voice("Борис", listed) is None  # непохожее имя не подменяем чужим голосом
+
+
+@pytest.mark.asyncio
+async def test_recorded_dialog_is_cut_into_beats():
+    from app.shorts.recorded import RecordedTTS, spoken_text
+
+    beats = [
+        {"who": "girl", "text": "Почему бот всё забывает?"},
+        {"who": "robot", "text": "У модели есть окно — лимит текста."},
+        {"who": "girl", "text": "То есть получается, это не память?"},
+    ]
+    said = [
+        "Почему",
+        "бот",
+        "всё",
+        "забывает?",
+        "У",
+        "модели",
+        "есть",
+        "окно",
+        "лимит",
+        "текста.",
+        "Ну",
+        "то",
+        "есть",
+        "получается,",
+        "это",
+        "не",
+        "память?",
+    ]
+    words, t = [], 0.2
+    for i, w in enumerate(said):  # автор добавил «Ну» и не произнёс тире: запись — источник правды
+        words.append({"w": w, "s": round(t, 2), "e": round(t + 0.3, 2)})
+        t += 0.3 + (0.6 if w.endswith(("?", ".")) else 0.05)
+    sr = voice.SR
+    pcm = np.zeros(round((t + 0.5) * sr), np.float32)
+    for w in words:
+        pcm[round(w["s"] * sr) : round(w["e"] * sr)] = 0.3
+    tts = RecordedTTS(pcm, words, beats)
+    assert [spoken_text(words, r) for r in tts.recs] == [
+        "Почему бот всё забывает?",
+        "У модели есть окно лимит текста.",
+        "Ну то есть получается, это не память?",
+    ]
+    assert all(pcm[round(c * sr)] == 0 for c in tts.cuts[1:-1])  # режем в тишине между репликами
+    clip, rel = await tts.say("", "girl")
+    assert [w for w, _, _ in rel] == ["Почему", "бот", "всё", "забывает?"] and len(clip) == round(tts.cuts[1] * sr)
+    with pytest.raises(voice.VoiceError):
+        RecordedTTS(pcm, words[:4], beats)  # озвучена только первая реплика

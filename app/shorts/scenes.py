@@ -282,10 +282,16 @@ def sc_compare(b: Board, t: float, p: dict, ctx: Ctx) -> None:
         if side.get("value"):
             size, lines = b.fit(str(side["value"]), "Black", 130, cw - 110)
             b.text((x + cw / 2, mid - 10), lines[0], "Black", size * a, INK)
-        for j, ln in enumerate(side.get("lines", [])[:3]):
-            b.block(
-                x + cw / 2, (mid + 110 if side.get("value") else mid - 40) + j * 96, ln, "Bold", 42, INK, cw - 56, 2
-            )
+        rows = side.get("lines", [])[:3]
+        if side.get("value"):
+            for j, ln in enumerate(rows):
+                b.block(x + cw / 2, mid + 110 + j * 96, ln, "Bold", 42, INK, cw - 56, 2)
+        else:  # без большого значения строки и есть содержание карточки: крупнее и по центру
+            step = 128
+            for j, ln in enumerate(rows):
+                b.block(
+                    x + cw / 2, mid + 40 - step * (len(rows) - 1) / 2 + j * step, ln, "Black", 54 * a, INK, cw - 60, 2
+                )
     if p.get("vs") and t > 0.7:
         s = pop((t - 0.7) / 0.25)
         yv = (top + 20 + b.h - 90) / 2
