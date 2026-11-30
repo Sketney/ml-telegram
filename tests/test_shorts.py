@@ -194,7 +194,7 @@ async def published(tg) -> dict:
 async def test_short_flow_in_bot(tg, settings, monkeypatch, tmp_path):
     made = {}
 
-    async def fake_produce(s, short):
+    async def fake_produce(s, short, tts=None):
         made["script"] = short.script
         path = tmp_path / "short.mp4"
         path.write_bytes(b"\x00\x00\x00\x18ftypmp42-fake")
@@ -222,7 +222,10 @@ async def test_short_needs_voice_settings_and_published_post(tg, settings):
     tg.press(ADMIN, card, tg.buttons(card)["🎬 Шортс"])
     await tg.wait_for(lambda: "Шортс #1" in tg.last_card(ADMIN).get("text", ""))
     script_card = tg.last_card(ADMIN)
-    assert "Озвучка не настроена" in script_card["text"]
+    assert (
+        "Автоозвучка не настроена" in script_card["text"]
+        and "Ответь на это сообщение аудиофайлом" in script_card["text"]
+    )
     tg.press(ADMIN, script_card, tg.buttons(script_card)["🎙 Озвучить и собрать"])
     await tg.wait_for(
         lambda: any(m == "answerCallbackQuery" and "не настроена" in p.get("text", "") for m, p in tg.calls)
@@ -295,3 +298,61 @@ async def test_recorded_dialog_is_cut_into_beats():
     assert [w for w, _, _ in rel] == ["Почему", "бот", "всё", "забывает?"] and len(clip) == round(tts.cuts[1] * sr)
     with pytest.raises(voice.VoiceError):
         RecordedTTS(pcm, words[:4], beats)  # озвучена только первая реплика
+
+
+@pytest.mark.asyncio
+async def test_short_from_authors_recording(tg, settings, monkeypatch, tmp_path):
+    """Автор озвучил диалог сам и ответил на карточку сценария файлом: ролик собирается из записи."""
+    from app import transcribe as stt
+    from app.shorts.recorded import RecordedTTS
+
+    got = {}
+
+    async def fake_produce(s, short, tts=None):
+        got["tts"], got["script"] = tts, short.script
+        path = tmp_path / "short.mp4"
+        path.write_bytes(b"\x00\x00\x00\x18ftypmp42-fake")
+        return path, 20.0
+
+    async def fake_words(data, s):
+        async with db.session() as ses:
+            beats = (await ses.get(Short, 1)).script["beats"]
+        words, t = [], 0.1
+        for i, b in enumerate(beats):
+            text = (
+                "Смотри, тут вообще всё совсем иначе устроено." if i == 1 else b["text"]
+            )  # автор переписал вторую реплику
+            for w in text.split():
+                words.append({"w": w, "s": round(t, 2), "e": round(t + 0.25, 2)})
+                t += 0.3
+            t += 0.5
+        got["seconds"] = t
+        return words
+
+    monkeypatch.setattr(service, "produce", fake_produce)
+    monkeypatch.setattr(stt, "transcribe_words", fake_words)
+    monkeypatch.setattr(voice, "decode", lambda data: np.zeros(voice.SR * 40, np.float32))
+    card = await published(tg)
+    tg.press(ADMIN, card, tg.buttons(card)["🎬 Шортс"])
+    await tg.wait_for(lambda: "Шортс #1" in tg.last_card(ADMIN).get("text", ""))
+    script_card = tg.last_card(ADMIN)
+    tg.user_document(
+        ADMIN,
+        "dialog.mp3",
+        b"ID3-fake-audio",
+        reply_to={
+            "message_id": script_card["message_id"],
+            "date": 0,
+            "chat": {"id": ADMIN, "type": "private"},
+            "text": script_card["text"],
+        },
+    )
+    await tg.wait_for(lambda: bool(tg.sent("sendVideo", ADMIN)))
+    assert isinstance(got["tts"], RecordedTTS) and len(got["tts"].recs) == 6
+    assert (
+        got["script"]["beats"][1]["text"] == "Смотри, тут вообще всё совсем иначе устроено."
+    )  # в субтитрах — сказанное
+    assert got["script"]["beats"][0]["text"] == "А это правда так работает?"
+    assert any("Реплики 2 в записи звучат иначе" in m.get("text", "") for m in tg.sent("sendMessage", ADMIN))
+    async with db.session() as s:
+        assert (await s.get(Short, 1)).status == ShortStatus.READY.value

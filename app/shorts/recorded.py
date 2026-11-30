@@ -42,11 +42,14 @@ def align(beats: list[dict], words: list[dict]) -> list[tuple[int, int]]:
     if any(last[i] >= first[i + 1] for i in range(len(beats) - 1)):
         raise VoiceError("реплики в записи идут не в том порядке, что в сценарии")
     # Слова, которых нет в сценарии (вставки автора), стоят между найденным концом одной реплики и началом
-    # следующей. Граница проходит по самой длинной паузе между ними: так вставка уходит к своей фразе.
+    # следующей. Граница проходит после конца фразы, а если его нет — по самой длинной паузе:
+    # так вставка уходит к своей реплике.
     starts = [0]
     for i in range(len(beats) - 1):
         lo, hi = last[i], first[i + 1]
-        starts.append(max(range(lo + 1, hi + 1), key=lambda j: words[j]["s"] - words[j - 1]["e"]))
+        options = range(lo + 1, hi + 1)
+        ended = [j for j in options if words[j - 1]["w"].rstrip('»")')[-1:] in ".!?…"]  # после конца фразы — надёжнее
+        starts.append(max(ended or options, key=lambda j: words[j]["s"] - words[j - 1]["e"]))
     return [(starts[i], (starts[i + 1] - 1) if i + 1 < len(starts) else len(words) - 1) for i in range(len(beats))]
 
 
@@ -67,6 +70,28 @@ def cut_points(pcm: np.ndarray, words: list[dict], recs: list[tuple[int, int]]) 
 
 def spoken_text(words: list[dict], rec: tuple[int, int]) -> str:
     return " ".join(w["w"] for w in words[rec[0] : rec[1] + 1])
+
+
+def adopt_spoken(beats: list[dict], words: list[dict], recs: list[tuple[int, int]]) -> list[int]:
+    """Если автор при озвучке изменил реплику, в субтитры идёт сказанное. Возвращает номера изменённых реплик.
+
+    Мелкие расхождения («в начале» и «вначале», «Easy ML» и «EasyML») — это написание распознавания,
+    а не правка автора: текст сценария остаётся.
+    """
+
+    def tokens(text: str) -> list[str]:
+        return [norm(w) for w in text.split() if norm(w)]
+
+    changed = []
+    for i, (b, rec) in enumerate(zip(beats, recs), 1):
+        said = spoken_text(words, rec)
+        mine, heard = tokens(b["text"]), tokens(said)
+        if "".join(mine) == "".join(heard):
+            continue  # те же слова, разница только в пробелах и знаках
+        if difflib.SequenceMatcher(a=mine, b=heard, autojunk=False).ratio() < 0.9:
+            b["text"], b["say"] = said, ""
+            changed.append(i)
+    return changed
 
 
 class RecordedTTS:

@@ -114,9 +114,12 @@ async def render_video(job: Path) -> Path:
     return video
 
 
-async def produce(settings: Settings, short: Short) -> tuple[Path, float]:
-    """Озвучивает и собирает ролик. Возвращает файл и длительность в секундах."""
-    tts = voice.make_tts(settings)
+async def produce(settings: Settings, short: Short, tts: voice.TTS | None = None) -> tuple[Path, float]:
+    """Озвучивает и собирает ролик. Возвращает файл и длительность в секундах.
+
+    tts — готовая озвучка (например, запись автора); без неё реплики озвучивает настроенный сервис.
+    """
+    tts = tts or voice.make_tts(settings)
     if tts is None:
         raise ShortError(
             "озвучка не настроена: нужны ELEVENLABS_API_KEY, SHORTS_VOICE_ROBOT и SHORTS_VOICE_GIRL в .env"

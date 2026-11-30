@@ -80,11 +80,14 @@ class MockTelegram:
             user_id, voice={"file_id": file_id, "file_unique_id": file_id, "duration": 30, "file_size": len(data)}
         )
 
-    def user_document(self, user_id: int, name: str, data: bytes) -> None:
+    def user_document(self, user_id: int, name: str, data: bytes, reply_to: dict | None = None) -> None:
         file_id = f"doc{len(self.files)}"
         self.files[file_id] = data
+        extra = {"reply_to_message": reply_to} if reply_to else {}
         self._user_media(
-            user_id, document={"file_id": file_id, "file_unique_id": file_id, "file_name": name, "file_size": len(data)}
+            user_id,
+            document={"file_id": file_id, "file_unique_id": file_id, "file_name": name, "file_size": len(data)},
+            **extra,
         )
 
     def press(self, user_id: int, card: dict, data: str) -> None:

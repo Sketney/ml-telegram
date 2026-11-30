@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from html import escape
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, StateFilter
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
@@ -14,11 +16,12 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app import db
+from app import transcribe as stt
 from app.config import Settings
 from app.llm import LLM
 from app.models import Draft, Short, ShortStatus
+from app.shorts import recorded, service, voice
 from app.shorts import script as scripts
-from app.shorts import service, voice
 
 log = logging.getLogger(__name__)
 _tasks: set[asyncio.Task] = set()  # ссылки на фоновые сборки, чтобы их не собрал сборщик мусора
@@ -62,8 +65,12 @@ def script_text(short: Short, settings: Settings, note: str = "") -> str:
     ]
     for i in short.issues:
         lines.append(("⛔️ " if i["level"] == "error" else "⚠️ ") + escape(i["text"]))
-    if voice.make_tts(settings) is None:
-        lines.append("\nОзвучка не настроена: в .env нужны ELEVENLABS_API_KEY, SHORTS_VOICE_ROBOT и SHORTS_VOICE_GIRL.")
+    if short.status == ShortStatus.SCRIPT.value:
+        lines.append("\nОзвучил диалог сам? Ответь на это сообщение аудиофайлом: соберу ролик из твоей записи.")
+        if voice.make_tts(settings) is None:
+            lines.append(
+                "Автоозвучка не настроена: в .env нужны ELEVENLABS_API_KEY, SHORTS_VOICE_ROBOT и SHORTS_VOICE_GIRL."
+            )
     if note:
         lines.append(f"\n{escape(note)}")
     return "\n".join(x for x in lines if x is not None)[:4000]
@@ -93,11 +100,11 @@ async def start_short(bot: Bot, chat_id: int, llm: LLM, settings: Settings, draf
     return None
 
 
-async def _produce(bot: Bot, chat_id: int, settings: Settings, short_id: int) -> None:
+async def _produce(bot: Bot, chat_id: int, settings: Settings, short_id: int, tts: voice.TTS | None = None) -> None:
     async with db.session() as s:
         short = await s.get(Short, short_id)
         try:
-            video, total = await service.produce(settings, short)
+            video, total = await service.produce(settings, short, tts)
             script = short.script
             sent = await bot.send_video(
                 chat_id,
@@ -126,10 +133,69 @@ async def _produce(bot: Bot, chat_id: int, settings: Settings, short_id: int) ->
             await send_script(bot, chat_id, short, settings, note=f"Собрать ролик не получилось: {reason}")
 
 
+_CARD_RE = re.compile(r"Шортс #(\d+)")
+MAX_AUDIO = 20 * 1024 * 1024  # больше бот скачать не может
+
+
+def replied_short_id(message: Message) -> int | None:
+    """Номер шортса, если сообщение — ответ на карточку сценария."""
+    card = message.reply_to_message
+    found = _CARD_RE.search((card.text or card.caption or "") if card else "")
+    return int(found.group(1)) if found else None
+
+
+async def short_from_recording(message: Message, bot: Bot, settings: Settings, short_id: int) -> None:
+    """Автор прислал готовую запись диалога: режем её по репликам сценария и собираем ролик."""
+    media = message.audio or message.voice or message.document
+    if (media.file_size or 0) > MAX_AUDIO:
+        await message.answer("Файл больше 20 МБ, такой мне не скачать. Пришли mp3 покороче или с меньшим битрейтом.")
+        return
+    async with db.session() as s:
+        short = await s.get(Short, short_id)
+        if short is None or short.status != ShortStatus.SCRIPT.value:
+            await message.answer("Этот сценарий уже в работе или закрыт.")
+            return
+        if scripts.has_errors(short.issues):
+            await message.answer("В сценарии есть ошибки: сначала пересоздай его.")
+            return
+        await message.answer("Слушаю запись и режу её по репликам, это около минуты…")
+        try:
+            data = (await bot.download(media.file_id)).read()
+            words = await stt.transcribe_words(data, settings)
+            pcm = await asyncio.to_thread(voice.decode, data)
+            script = {**short.script, "beats": [dict(b) for b in short.script["beats"]]}
+            recs = recorded.align(script["beats"], words)
+            changed = recorded.adopt_spoken(script["beats"], words, recs)
+            tts = recorded.RecordedTTS(pcm, words, script["beats"])
+        except (stt.TranscribeUnavailable, voice.VoiceError) as e:
+            await message.answer(f"Не получилось разобрать запись: {e}")
+            return
+        except TelegramAPIError as e:
+            await message.answer(f"Не получилось скачать запись: {e}")
+            return
+        short.script, short.status = script, ShortStatus.RENDERING.value
+        await s.commit()
+    note = (
+        f"Реплики {', '.join(map(str, changed))} в записи звучат иначе, чем в сценарии: в субтитрах будет сказанное. "
+        if changed
+        else ""
+    )
+    await message.answer(f"{note}Собираю ролик #{short_id} из твоей записи. Это несколько минут, файл пришлю сюда.")
+    task = asyncio.create_task(_produce(bot, message.chat.id, settings, short_id, tts))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
 def build_shorts_router(admin_id: int) -> Router:
     router = Router(name="shorts")
     router.message.filter(F.from_user.id == admin_id)
     router.callback_query.filter(F.from_user.id == admin_id)
+
+    @router.message(
+        F.reply_to_message, F.audio | F.voice | F.document, F.func(lambda m: replied_short_id(m) is not None)
+    )
+    async def on_recording(message: Message, bot: Bot, settings: Settings) -> None:
+        await short_from_recording(message, bot, settings, replied_short_id(message))
 
     @router.message(Command("short"))
     async def cmd_short(message: Message, command: CommandObject, bot: Bot, settings: Settings, llm: LLM) -> None:
