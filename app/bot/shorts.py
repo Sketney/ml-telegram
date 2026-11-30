@@ -14,6 +14,7 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import select
 
 from app import db
 from app import transcribe as stt
@@ -186,6 +187,13 @@ async def short_from_recording(message: Message, bot: Bot, settings: Settings, s
     task.add_done_callback(_tasks.discard)
 
 
+async def open_scripts(message: Message) -> dict | bool:
+    """Фильтр: есть ли сценарии, ждущие озвучки. Их номера уходят в обработчик."""
+    async with db.session() as s:
+        ids = list(await s.scalars(select(Short.id).where(Short.status == ShortStatus.SCRIPT.value).order_by(Short.id)))
+    return {"short_ids": ids} if ids else False
+
+
 def build_shorts_router(admin_id: int) -> Router:
     router = Router(name="shorts")
     router.message.filter(F.from_user.id == admin_id)
@@ -196,6 +204,18 @@ def build_shorts_router(admin_id: int) -> Router:
     )
     async def on_recording(message: Message, bot: Bot, settings: Settings) -> None:
         await short_from_recording(message, bot, settings, replied_short_id(message))
+
+    @router.message(~F.reply_to_message, F.audio | F.document.mime_type.startswith("audio/"), open_scripts)
+    async def on_loose_recording(message: Message, bot: Bot, settings: Settings, short_ids: list[int]) -> None:
+        # Аудиофайл без ответа на карточку: если сценарий ждёт один, запись явно для него.
+        # Голосовые сюда не попадают — это заметки автора, их разбирает основной роутер.
+        if len(short_ids) == 1:
+            await short_from_recording(message, bot, settings, short_ids[0])
+        else:
+            numbers = ", ".join(f"#{i}" for i in short_ids)
+            await message.answer(
+                f"Озвучки ждут несколько сценариев ({numbers}). Ответь аудиофайлом на карточку нужного."
+            )
 
     @router.message(Command("short"))
     async def cmd_short(message: Message, command: CommandObject, bot: Bot, settings: Settings, llm: LLM) -> None:

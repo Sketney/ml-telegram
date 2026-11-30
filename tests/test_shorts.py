@@ -356,3 +356,23 @@ async def test_short_from_authors_recording(tg, settings, monkeypatch, tmp_path)
     assert any("Реплики 2 в записи звучат иначе" in m.get("text", "") for m in tg.sent("sendMessage", ADMIN))
     async with db.session() as s:
         assert (await s.get(Short, 1)).status == ShortStatus.READY.value
+
+
+@pytest.mark.asyncio
+async def test_audio_without_reply_goes_to_the_only_waiting_script(tg, settings, monkeypatch):
+    from app.bot import shorts as bot_shorts
+
+    seen = []
+
+    async def fake_from_recording(message, bot, s, short_id):
+        seen.append(short_id)
+
+    monkeypatch.setattr(bot_shorts, "short_from_recording", fake_from_recording)
+    card = await published(tg)
+    tg.press(ADMIN, card, tg.buttons(card)["🎬 Шортс"])
+    await tg.wait_for(lambda: "Шортс #1" in tg.last_card(ADMIN).get("text", ""))
+    tg._user_media(
+        ADMIN,
+        audio={"file_id": "a1", "file_unique_id": "a1", "duration": 40, "file_size": 1000, "mime_type": "audio/mpeg"},
+    )
+    await tg.wait_for(lambda: seen == [1])
