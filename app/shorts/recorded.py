@@ -86,6 +86,7 @@ def _merge(text: str, say: str, said: str) -> tuple[str, int]:
     """Сводит реплику сценария со сказанным. Возвращает текст для субтитров и сколько слов автор изменил.
 
     Совпавшие слова берутся из сценария, с его написанием и знаками; изменённые и добавленные — из записи.
+    Слово сценария, которого в записи не слышно, остаётся: распознавание иногда теряет слова, особенно первое.
     Термины латиницей и числа остаются как в сценарии.
     """
     script = [(norm(w), k) for k, w in enumerate(text.split()) if norm(w)]
@@ -105,7 +106,10 @@ def _merge(text: str, say: str, said: str) -> tuple[str, int]:
     out: list[str] = []
     edits = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=mine, b=heard, autojunk=False).get_opcodes():
-        if tag == "equal":
+        if tag in (
+            "equal",
+            "delete",
+        ):  # слово есть в сценарии, а в записи не нашлось: чаще его пропустило распознавание
             out += orig[script[i1][1] : script[i2 - 1][1] + 1]
             continue
         tail: list[str] = []

@@ -416,3 +416,12 @@ def test_author_edit_keeps_script_spelling_around_it():
     words = _heard("Это рекапча. Считается всё, слова из старых книг.")
     assert adopt_spoken(beats, words, [(0, len(words) - 1)]) == [1]
     assert beats[0]["text"] == "Это reCAPTCHA. Считается всё, слова из старых книг."
+
+
+def test_word_lost_by_recognition_stays_in_subtitles():
+    from app.shorts.recorded import adopt_spoken
+
+    beats = [{"text": "Почему бот забывает, что я говорила в начале?", "say": ""}]
+    words = _heard("бот забывает, что я говорила вначале?")
+    assert adopt_spoken(beats, words, [(0, len(words) - 1)]) == []
+    assert beats[0]["text"] == "Почему бот забывает, что я говорила в начале?"
