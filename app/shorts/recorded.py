@@ -72,24 +72,70 @@ def spoken_text(words: list[dict], rec: tuple[int, int]) -> str:
     return " ".join(w["w"] for w in words[rec[0] : rec[1] + 1])
 
 
+def _close(a: str, b: str) -> bool:
+    """Одно и то же слово с точностью до ошибки распознавания: «рикапча» и «рекапча», «оцифровать» и «отцифровать»."""
+    return a == b or difflib.SequenceMatcher(a=a, b=b, autojunk=False).ratio() >= 0.8
+
+
+def _term(token: str) -> bool:
+    """Латиница и числа распознавание пишет по-своему («reCAPTCHA» — «рекапча»): это не правка автора."""
+    return any(ch.isascii() and ch.isalnum() for ch in token)
+
+
+def _merge(text: str, say: str, said: str) -> tuple[str, int]:
+    """Сводит реплику сценария со сказанным. Возвращает текст для субтитров и сколько слов автор изменил.
+
+    Совпавшие слова берутся из сценария, с его написанием и знаками; изменённые и добавленные — из записи.
+    Термины латиницей и числа остаются как в сценарии.
+    """
+    script = [(norm(w), k) for k, w in enumerate(text.split()) if norm(w)]
+    orig, heard_orig = text.split(), [w for w in said.split() if norm(w)]
+    mine = [t for t, _ in script]
+    spoken = [norm(w) for w in said.split() if norm(w)]
+    # Реплика может быть записана для произношения иначе (`say`): слово считается своим, если похоже
+    # на слово из текста или на слово из произношения на том же месте.
+    alt = [norm(w) for w in say.split() if norm(w)]
+    alt = alt if len(alt) == len(mine) else mine
+    known = {}
+    for h in set(spoken):
+        hit = next((m for m, a in zip(mine, alt) if _close(h, m) or _close(h, a)), None)
+        if hit:
+            known[h] = hit
+    heard = [known.get(h, h) for h in spoken]
+    out: list[str] = []
+    edits = 0
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=mine, b=heard, autojunk=False).get_opcodes():
+        if tag == "equal":
+            out += orig[script[i1][1] : script[i2 - 1][1] + 1]
+            continue
+        tail: list[str] = []
+        if tag == "replace":  # термины по краям блока остаются из сценария, каждый забирает одно сказанное слово
+            while i1 < i2 and j1 < j2 and _term(mine[i1]):
+                out.append(orig[script[i1][1]])
+                i1, j1 = i1 + 1, j1 + 1
+            while i1 < i2 and j1 < j2 and _term(mine[i2 - 1]):
+                tail.insert(0, orig[script[i2 - 1][1]])
+                i2, j2 = i2 - 1, j2 - 1
+        out += heard_orig[j1:j2] + tail
+        edits += max(i2 - i1, j2 - j1)
+    return " ".join(out), edits
+
+
 def adopt_spoken(beats: list[dict], words: list[dict], recs: list[tuple[int, int]]) -> list[int]:
     """Если автор при озвучке изменил реплику, в субтитры идёт сказанное. Возвращает номера изменённых реплик.
 
-    Мелкие расхождения («в начале» и «вначале», «Easy ML» и «EasyML») — это написание распознавания,
-    а не правка автора: текст сценария остаётся.
+    Расхождения в написании («в начале» и «вначале», «Easy ML» и «EasyML», «reCAPTCHA» и «рекапча»,
+    «оцифровать» и «отцифровать») — это распознавание, а не правка автора: текст сценария остаётся.
     """
-
-    def tokens(text: str) -> list[str]:
-        return [norm(w) for w in text.split() if norm(w)]
-
     changed = []
     for i, (b, rec) in enumerate(zip(beats, recs), 1):
         said = spoken_text(words, rec)
-        mine, heard = tokens(b["text"]), tokens(said)
-        if "".join(mine) == "".join(heard):
+        glue = lambda s: "".join(norm(w) for w in s.split())
+        if glue(said) in (glue(b["text"]), glue(b.get("say") or "")):
             continue  # те же слова, разница только в пробелах и знаках
-        if difflib.SequenceMatcher(a=mine, b=heard, autojunk=False).ratio() < 0.9:
-            b["text"], b["say"] = said, ""
+        merged, edits = _merge(b["text"], b.get("say") or "", said)
+        if edits:
+            b["text"], b["say"] = merged, ""
             changed.append(i)
     return changed
 

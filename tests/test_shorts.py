@@ -376,3 +376,43 @@ async def test_audio_without_reply_goes_to_the_only_waiting_script(tg, settings,
         audio={"file_id": "a1", "file_unique_id": "a1", "duration": 40, "file_size": 1000, "mime_type": "audio/mpeg"},
     )
     await tg.wait_for(lambda: seen == [1])
+
+
+def _heard(text: str) -> list[dict]:
+    return [{"w": w, "s": float(k), "e": k + 0.5} for k, w in enumerate(text.split())]
+
+
+def test_recognition_spelling_is_not_an_author_edit():
+    """Термин латиницей, записанный распознаванием по-русски, и похожее написание слова текст не меняют."""
+    from app.shorts.recorded import adopt_spoken
+
+    beats = [
+        {
+            "text": "Это reCAPTCHA. Слова брали из старых газет и книг.",
+            "say": "Это рикапча. Слова брали из старых газет и книг.",
+        },
+        {"text": "Так люди помогли оцифровать архив газеты New York Times.", "say": ""},
+        {"text": "Первое верно — второму верят.", "say": ""},
+    ]
+    said = [
+        "Это рекапча. Слова брали из старых газет и книг.",
+        "Так люди помогли отцифровать архив газеты «Нью -Йорк Таймс».",
+        "Первое верно, второму верят.",
+    ]
+    words, recs = [], []
+    for line in said:
+        recs.append((len(words), len(words) + len(line.split()) - 1))
+        words += _heard(line)
+    before = [b["text"] for b in beats]
+    assert adopt_spoken(beats, words, recs) == []
+    assert [b["text"] for b in beats] == before
+
+
+def test_author_edit_keeps_script_spelling_around_it():
+    """Правка автора попадает в субтитры, а термин и знаки вокруг неё остаются как в сценарии."""
+    from app.shorts.recorded import adopt_spoken
+
+    beats = [{"text": "Это reCAPTCHA. Считают слова из книг.", "say": ""}]
+    words = _heard("Это рекапча. Считается всё, слова из старых книг.")
+    assert adopt_spoken(beats, words, [(0, len(words) - 1)]) == [1]
+    assert beats[0]["text"] == "Это reCAPTCHA. Считается всё, слова из старых книг."
